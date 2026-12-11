@@ -1,31 +1,47 @@
-
 package co.sena.ecommerce.controller;
 
 import co.sena.ecommerce.service.AuthService;
 
 import java.sql.SQLException;
 import java.util.Map;
+import java.util.Locale;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
 
-/**
- * Controlador REST para registro e inicio de sesion.
- *
- * Evidencia: GA7-220501096-AA5-EV01.
- * Aprendiz: Saleth Alejandro Parada Monroy.
- */
+import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.context.SecurityContextRepository;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
+
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
 
     private final AuthService authService = new AuthService();
 
-    /**
-     * Recibe los datos del usuario y realiza el registro.
-     */
+    private final AuthenticationManager authenticationManager;
+    private final SecurityContextRepository securityContextRepository;
+
+    public AuthController(
+            AuthenticationManager authenticationManager,
+            SecurityContextRepository securityContextRepository) {
+
+        this.authenticationManager = authenticationManager;
+        this.securityContextRepository = securityContextRepository;
+    }
+
     @PostMapping("/registro")
     public ResponseEntity<Map<String, String>> registrar(
             @RequestBody RegistroRequest request) throws SQLException {
@@ -41,34 +57,106 @@ public class AuthController {
                 .body(Map.of("mensaje", mensaje));
     }
 
-    /**
-     * Comprueba las credenciales de inicio de sesion.
-     */
     @PostMapping("/login")
-    public ResponseEntity<Map<String, String>> login(
-            @RequestBody LoginRequest request) throws SQLException {
+    public ResponseEntity<Map<String, Object>> login(
+            @RequestBody LoginRequest request,
+            HttpServletRequest httpRequest,
+            HttpServletResponse httpResponse) {
 
-        String mensaje = authService.iniciarSesion(
-                request.correo(),
-                request.contrasena()
-        );
+        if (request.correo() == null
+                || request.correo().isBlank()
+                || request.contrasena() == null
+                || request.contrasena().isEmpty()) {
 
-        return ResponseEntity.ok(Map.of("mensaje", mensaje));
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Correo y contrasena obligatorios"
+            );
+        }
+
+        String correo = request.correo()
+                .trim()
+                .toLowerCase(Locale.ROOT);
+
+        try {
+
+            Authentication authentication =
+                    authenticationManager.authenticate(
+                        new UsernamePasswordAuthenticationToken(
+                            correo,
+                            request.contrasena()
+                        )
+                    );
+
+            // Proteccion contra fijacion de sesiones.
+            if (httpRequest.getSession(false) != null) {
+                httpRequest.changeSessionId();
+            }
+
+            SecurityContext context =
+                    SecurityContextHolder.createEmptyContext();
+
+            context.setAuthentication(authentication);
+
+            SecurityContextHolder.setContext(context);
+
+            securityContextRepository.saveContext(
+                    context,
+                    httpRequest,
+                    httpResponse
+            );
+
+            // Invalida el token CSRF anterior al inicio de sesion.
+            CookieCsrfTokenRepository.withHttpOnlyFalse()
+                    .saveToken(null, httpRequest, httpResponse);
+
+            return ResponseEntity.ok(Map.of(
+                    "mensaje", "Autenticacion satisfactoria",
+                    "correo", authentication.getName(),
+                    "roles", authentication.getAuthorities()
+                            .stream()
+                            .map(authority -> authority.getAuthority())
+                            .toList()
+            ));
+
+        } catch (BadCredentialsException exception) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Credenciales incorrectas"
+            );
+        }
     }
 
-    /**
-     * Datos necesarios para registrar un usuario.
-     * Los records evitan codigo repetitivo de getters y setters.
-     */
+    @GetMapping("/me")
+    public ResponseEntity<Map<String, Object>> usuarioActual(
+            Authentication authentication) {
+
+        return ResponseEntity.ok(Map.of(
+                "correo", authentication.getName(),
+                "roles", authentication.getAuthorities()
+                        .stream()
+                        .map(authority -> authority.getAuthority())
+                        .toList()
+        ));
+    }
+
+    @GetMapping("/csrf")
+    public Map<String, String> csrf(CsrfToken token) {
+
+        return Map.of(
+                "token", token.getToken(),
+                "headerName", token.getHeaderName(),
+                "parameterName", token.getParameterName()
+        );
+    }
+
     public record RegistroRequest(
             String nombre,
             String correo,
             String contrasena
     ) {}
 
-    /**
-     * Datos necesarios para iniciar sesion.
-     */
     public record LoginRequest(
             String correo,
             String contrasena
