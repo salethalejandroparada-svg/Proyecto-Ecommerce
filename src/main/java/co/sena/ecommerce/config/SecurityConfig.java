@@ -69,8 +69,13 @@ public class SecurityConfig {
 
                 .requestMatchers(
                     "/", "/index.html", "/styles.css",
-                    "/app.js", "/favicon.ico", "/error"
+                    "/app.js", "/favicon.ico", "/error",
+                    "/login.html", "/registro.html", "/carrito.html",
+                    "/assets/logo.svg", "/assets/favicon.svg"
                 ).permitAll()
+
+                .requestMatchers("/admin.html").hasRole("ADMIN")
+                .requestMatchers("/cliente.html").authenticated()
 
                 .requestMatchers(
                     HttpMethod.GET,
